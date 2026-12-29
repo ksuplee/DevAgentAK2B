@@ -55,17 +55,22 @@ body {
 .source { font-size: 13px; color: #999; word-break: break-all; text-decoration: none; }
 .source:hover { text-decoration: underline; }
 .body { margin-top: 20px; white-space: pre-wrap; word-break: break-word; }
+.label { margin: 28px 0 8px; font-size: 14px; font-weight: 600; color: #777; }
+.summary { padding: 16px 18px; background: #fafafa; border: 1px solid #eee; border-radius: 8px; white-space: pre-wrap; word-break: break-word; }
+.note { margin: 8px 0 0; font-size: 13px; color: #999; }
+.original { margin-top: 28px; }
+.original summary { cursor: pointer; color: #555; font-size: 14px; }
   </style>
 </head>
 <body>
   <main class="container">
     <h1 class="brand">My Briefing</h1>
-    <p class="subtitle">웹페이지 주소를 입력하면 제목과 본문을 가져와 보여드려요.</p>
+    <p class="subtitle">웹페이지 주소를 입력하면 AI가 핵심 내용을 요약해 드려요.</p>
 
     <form method="post" class="form">
       <input type="text" name="url" value="{{ url_value }}"
              placeholder="https://example.com" autocomplete="off" required autofocus>
-      <button type="submit">가져오기</button>
+      <button type="submit">요약하기</button>
     </form>
 
     {% if error %}
@@ -76,7 +81,19 @@ body {
       <section class="result">
         <h2>{{ result.title }}</h2>
         <a class="source" href="{{ result.url }}" target="_blank" rel="noopener noreferrer">{{ result.url }}</a>
-        <div class="body">{{ result.text }}</div>
+
+        {% if summary %}
+          <h3 class="label">AI 요약</h3>
+          <div class="summary">{{ summary }}</div>
+          {% if truncated %}
+            <p class="note">본문이 너무 길어 앞부분 {{ "{:,}".format(max_chars) }}자만 요약에 사용했어요.</p>
+          {% endif %}
+        {% endif %}
+
+        <details class="original">
+          <summary>본문 전체 보기</summary>
+          <div class="body">{{ result.text }}</div>
+        </details>
       </section>
     {% endif %}
   </main>
