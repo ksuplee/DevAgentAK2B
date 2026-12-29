@@ -3,7 +3,6 @@ import os
 import socket
 from urllib.parse import urlparse
 
-import anthropic
 import requests
 from bs4 import BeautifulSoup
 from flask import Flask, render_template, request
@@ -14,7 +13,9 @@ REQUEST_TIMEOUT = 10  # seconds
 MAX_BYTES = 2 * 1024 * 1024  # 2MB
 HEADERS = {"User-Agent": "Mozilla/5.0 (compatible; MyBriefing/0.1)"}
 
-MODEL = "claude-opus-4-6"
+OPENROUTER_URL = "https://openrouter.ai/api/v1/chat/completions"
+MODEL = "anthropic/claude-opus-4.6"
+SUMMARY_TIMEOUT = 120  # seconds
 MAX_INPUT_CHARS = 200_000  # 요약에 보낼 본문 최대 길이 (초과 시 사용자에게 안내)
 SUMMARY_MAX_TOKENS = 2000
 SYSTEM_PROMPT = (
@@ -99,35 +100,50 @@ def extract(soup: BeautifulSoup, url: str) -> dict:
 
 def summarize(title: str, text: str) -> tuple[str, bool]:
     """본문을 요약해 (요약문, 본문이_잘렸는지) 를 반환한다."""
-    if not os.environ.get("ANTHROPIC_API_KEY"):
-        raise FetchError("서버에 ANTHROPIC_API_KEY가 설정되어 있지 않아 요약할 수 없습니다.")
+    api_key = os.environ.get("OPENROUTER_API_KEY", "").strip()
+    if not api_key:
+        raise FetchError("서버에 OPENROUTER_API_KEY가 설정되어 있지 않아 요약할 수 없습니다.")
     if not text.strip():
         raise FetchError("페이지에서 요약할 본문을 찾지 못했습니다.")
 
     truncated = len(text) > MAX_INPUT_CHARS
     body = text[:MAX_INPUT_CHARS]
 
-    client = anthropic.Anthropic()
     try:
-        response = client.messages.create(
-            model=MODEL,
-            max_tokens=SUMMARY_MAX_TOKENS,
-            system=SYSTEM_PROMPT,
-            messages=[{
-                "role": "user",
-                "content": f"<title>{title}</title>\n<content>\n{body}\n</content>",
-            }],
+        resp = requests.post(
+            OPENROUTER_URL,
+            headers={"Authorization": f"Bearer {api_key}"},
+            json={
+                "model": MODEL,
+                "max_tokens": SUMMARY_MAX_TOKENS,
+                "messages": [
+                    {"role": "system", "content": SYSTEM_PROMPT},
+                    {
+                        "role": "user",
+                        "content": f"<title>{title}</title>\n<content>\n{body}\n</content>",
+                    },
+                ],
+            },
+            timeout=SUMMARY_TIMEOUT,
         )
-    except anthropic.RateLimitError:
-        raise FetchError("요청이 많아 요약하지 못했습니다. 잠시 후 다시 시도해 주세요.")
-    except anthropic.AuthenticationError:
-        raise FetchError("API 키가 올바르지 않아 요약할 수 없습니다.")
-    except anthropic.APIConnectionError:
+    except requests.exceptions.RequestException as e:
+        print(f"[summarize] {type(e).__name__} {e}", flush=True)
         raise FetchError("요약 서비스에 연결하지 못했습니다. 잠시 후 다시 시도해 주세요.")
-    except anthropic.APIError:
+
+    if resp.status_code != 200:
+        print(f"[summarize] status={resp.status_code} {resp.text[:500]}", flush=True)
+        if resp.status_code == 401:
+            raise FetchError("API 키가 올바르지 않아 요약할 수 없습니다.")
+        if resp.status_code == 402:
+            raise FetchError("OpenRouter 크레딧이 부족해 요약할 수 없습니다.")
+        if resp.status_code == 429:
+            raise FetchError("요청이 많아 요약하지 못했습니다. 잠시 후 다시 시도해 주세요.")
         raise FetchError("요약 중 오류가 발생했습니다. 잠시 후 다시 시도해 주세요.")
 
-    summary = "".join(b.text for b in response.content if b.type == "text").strip()
+    try:
+        summary = (resp.json()["choices"][0]["message"]["content"] or "").strip()
+    except (ValueError, KeyError, IndexError, TypeError):
+        summary = ""
     if not summary:
         raise FetchError("요약 결과를 받지 못했습니다. 다시 시도해 주세요.")
     return summary, truncated
