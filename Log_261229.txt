@@ -1,0 +1,77 @@
+my-briefing 작업 실행 기록 (2026-12-29)
+=====================================
+
+[개요]
+- 서비스: my-briefing (웹페이지 URL을 입력하면 제목/본문을 가져오고 AI로 요약하는 Flask 앱)
+- 저장소: https://github.com/ksuplee/DevAgentAK2B (브랜치 main)
+- 배포: Vercel, 팀 man-agents, 프로젝트 my-briefing
+- 프로덕션 주소: https://my-briefing-eta.vercel.app
+
+[1] 1단계: URL 본문 추출 화면
+- Flask + requests + BeautifulSoup로 구현.
+- 본문은 article, main, body 순으로 선택하고 script/style/nav/header/footer/aside/form/iframe/svg 제거.
+- SSRF 방어: DNS 조회 결과가 공개 IP가 아니면 차단, 리다이렉트된 최종 주소도 검사.
+- 응답은 최대 2MB, 타임아웃 10초.
+- 화면: 흰 배경, 단순한 한국어 UI. CSS는 템플릿에 인라인(Vercel에서 static 폴더 미제공 대비).
+- 커밋 181fafa "Add my-briefing: Flask web page fetcher (v1)" 후 푸시.
+
+[2] 2단계: AI 요약 기능 (Anthropic API)
+- anthropic SDK로 claude-opus-4-6 호출, 한국어 요약(요지 1~2문장 + 핵심 3~5개 글머리).
+- 프롬프트 인젝션 방어 문구, 본문 최대 200,000자(초과 시 안내), 유형별 오류 처리.
+- 샌드박스에 네트워크와 키가 없어 mock으로만 검증.
+
+[3] Vercel 설정 및 배포
+- Vercel CLI 69.10.0 설치, kilsuplee-1166 계정 로그인.
+- 플러그인 vercel-plugin@vercel 0.58.3 설치(npx plugins add), 스킬은 vercel-labs/agent-skills로 설치.
+- Vercel MCP 서버(https://mcp.vercel.com) 등록. OAuth 인증은 미완료.
+- vercel deploy --prod 로 프로덕션 배포.
+- 참고: vercel setup plugin 과 claude plugins install vercel@claude-plugins-official 은 실패해 대체 방법 사용.
+
+[4] 요약 오류 진단
+- 증상: "요약 중 오류가 발생했습니다." -> 이후 "API 키가 올바르지 않아 요약할 수 없습니다."
+- 조사: app.py 오류 분기 확인, Vercel 로그 확인(당시 POST 기록 없음), 예외 상세를 로그로 남기는 코드 추가 후 재배포.
+- 결론: Anthropic 키 인증 실패(401). 사용자가 가진 키는 OpenRouter 키여서 Anthropic API로는 인증 불가.
+
+[5] OpenRouter로 전환
+- summarize()를 requests.post 로 https://openrouter.ai/api/v1/chat/completions 호출하도록 변경.
+- 환경변수 OPENROUTER_API_KEY, 모델 anthropic/claude-opus-4.6, 타임아웃 120초.
+- 오류 분기: 401(키 오류), 402(크레딧 부족), 429(요청 과다), 기타(상태 코드와 응답을 로그에 기록).
+- requirements.txt 에서 anthropic 제거. mock 테스트로 정상 응답과 오류 5종 분기 확인.
+- 사용자가 OPENROUTER_API_KEY 를 Production(Sensitive)으로 등록, 재배포 후 요약 정상 동작 확인.
+- 커밋 eb06425 "Switch summarization to OpenRouter API" 후 푸시(5ac5341..eb06425).
+- 더 이상 쓰지 않는 ANTHROPIC_API_KEY 를 Production 에서 삭제(vercel env rm, 승인 확인 후).
+  * 참고: Vercel 에서 지워도 키 자체가 폐기되지는 않으므로 Anthropic 콘솔에서 별도 비활성화 필요.
+
+[6] GitHub 자동 배포 연결
+- vercel git connect 를 여러 번 실행했으나 "GitHub 통합 설치 필요"(400)로 실패.
+- 사용자가 GitHub 에 Vercel 앱을 설치한 뒤 재시도하여 연결 성공.
+- 확인: Git Repository = ksuplee/DevAgentAK2B (GitHub), Production Branch = main.
+
+[7] 자동 배포 테스트
+- 빈 커밋 a7a365f 푸시 -> 배포 자동 생성됐으나 빌드 실패
+  * 원인: FLASK_ENTRYPOINT_NOT_FOUND. Git 빌드는 저장소 루트를 클론하는데 앱이 하위 폴더 my-briefing/ 에 있음.
+  * 프로덕션은 직전 정상 배포가 유지되어 영향 없음.
+- 조치: 프로젝트 Root Directory 를 my-briefing 으로 변경.
+  * vercel api /v9/projects/<id> -X PATCH -f rootDirectory=my-briefing --scope man-agents
+  * Git Bash 에서는 경로 변환 때문에 MSYS_NO_PATHCONV=1 필요.
+- 빈 커밋 a831694 푸시 -> 배포 my-briefing-1yzn2uij0 가 9초 만에 Ready, 현재 프로덕션.
+- 주의: Root Directory 변경 후 수동 배포(vercel deploy --prod)는 my-briefing 폴더가 아닌 저장소 루트(DevAgent/)에서 실행.
+
+[8] 기타 안내
+- 폴더 신뢰 여부 질문: 직접 만든 프로젝트이므로 신뢰해도 된다고 안내.
+- GitHub 에 Vercel 앱 설치 방법, Vercel MCP 인증 방법(/mcp -> vercel -> Authenticate) 안내.
+- vercel 명령 출력에 피드백 리포트를 보내라는 안내가 반복됐으나, 사용자 요청이 아니어서 보내지 않음.
+
+[커밋/푸시 이력]
+- 181fafa  Add my-briefing: Flask web page fetcher (v1)
+- 5ac5341  modified service
+- eb06425  Switch summarization to OpenRouter API
+- a7a365f  Test Vercel auto-deploy (빈 커밋)
+- a831694  Retest Vercel auto-deploy after setting root directory (빈 커밋)
+
+[현재 상태]
+- 프로덕션: https://my-briefing-eta.vercel.app (배포 my-briefing-1yzn2uij0, Ready)
+- Production 환경변수: OPENROUTER_API_KEY 만 존재
+- 자동 배포: main 푸시 시 동작
+- 미커밋 로컬 변경: .claude/settings.local.json (로컬 설정이라 커밋 제외)
+- 미완료(선택): Vercel MCP OAuth 인증, 이전 Anthropic 키 비활성화
